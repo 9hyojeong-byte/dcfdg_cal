@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Plus, CheckCircle2, ShieldAlert, X, Zap, Download, Search, RefreshCw } from 'lucide-react';
+import { Plus, CheckCircle2, ShieldAlert, X, Zap, Download, Search, RefreshCw, Megaphone, ChevronRight } from 'lucide-react';
 import { ScheduleEvent } from './types';
 import CalendarView from './components/CalendarView';
 import EventListView from './components/EventListView';
 import EventForm from './components/EventForm';
 import EventDetailModal from './components/EventDetailModal';
 import PasswordPromptModal from './components/PasswordPromptModal';
+import NoticeModal from './components/NoticeModal';
 import {
   fetchSchedules,
   saveSingleEvent,
@@ -19,6 +20,9 @@ import {
 } from './lib/supabaseApi';
 import { getAuthorName } from './lib/authors';
 import { hashPassword } from './lib/passwordHash';
+
+// 공지사항 작성·수정 비밀번호의 SHA-256 해시
+const NOTICE_ADMIN_PASSWORD_HASH = 'ddc6f282111faea1a510359f838ca7c683a97064a79c57d6d9dd169c14fc33cd';
 
 function isEventDeleted(event: ScheduleEvent): boolean {
   if (!event.attendees) return false;
@@ -76,6 +80,17 @@ export default function App() {
     return new Promise((resolve) => {
       setPasswordPrompt({ message, resolve });
     });
+  };
+
+  const [isNoticeOpen, setIsNoticeOpen] = useState(false);
+
+  // 공지 작성·수정 비밀번호를 확인한다. 소스에 평문을 두지 않으려고 해시로만 비교한다.
+  const requestNoticeEditPermission = async (): Promise<boolean> => {
+    const input = await requestPasswordInput('공지사항 관리 비밀번호를 입력해주세요.');
+    if (input === null) return false;
+    if ((await hashPassword(input)) === NOTICE_ADMIN_PASSWORD_HASH) return true;
+    setToastMessage('비밀번호가 일치하지 않습니다.');
+    return false;
   };
 
   useEffect(() => {
@@ -617,6 +632,17 @@ export default function App() {
 
         {/* ── Scrollable Content ── */}
         <main className="flex-1 overflow-y-auto px-5 py-2 space-y-4 pb-28">
+          {/* ── 공지사항 버튼 ── */}
+          <button
+            type="button"
+            onClick={() => setIsNoticeOpen(true)}
+            className="w-full mt-2 flex items-center gap-2 px-4 py-2.5 bg-[#FBBF24] text-[#1E293B] rounded-2xl border-2 border-[#1E293B] shadow-pop-sm btn-candy cursor-pointer"
+          >
+            <Megaphone className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+            <span className="flex-1 text-left text-xs font-extrabold">공지사항</span>
+            <ChevronRight className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+          </button>
+
           <CalendarView
             currentDate={currentCalendarDate}
             selectedDate={selectedDate}
@@ -686,6 +712,14 @@ export default function App() {
             onAddAttendee={(nickname, password) => handleAddAttendeeToEvent(selectedEventForDetail.id, nickname, password)}
             onRemoveAttendee={(nickname) => handleRemoveAttendeeFromEvent(selectedEventForDetail.id, nickname)}
             onUpdateSharedMemo={(newMemo, baseVersion) => handleUpdateSharedMemo(selectedEventForDetail.id, newMemo, baseVersion)}
+          />
+        )}
+
+        {/* ── 공지사항 ── */}
+        {isNoticeOpen && (
+          <NoticeModal
+            onClose={() => setIsNoticeOpen(false)}
+            onRequestEditPermission={requestNoticeEditPermission}
           />
         )}
 

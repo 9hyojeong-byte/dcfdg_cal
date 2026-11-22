@@ -309,3 +309,32 @@ export async function restoreBuggyDeletedSchedules(): Promise<number> {
   }
   return (data ?? []).length;
 }
+
+// ── 공지사항 ──
+// 희선캘린더와 같은 app_notices 테이블을 쓴다. 업체(company)마다 한 행이고,
+// 이 앱은 company = 'dcfdg' 행만 읽고 쓴다.
+const NOTICES_TABLE = 'app_notices';
+
+export interface AppNotice {
+  content: string;
+  updatedAt: string | null;
+}
+
+export async function fetchNotice(): Promise<AppNotice> {
+  const { data, error } = await supabase
+    .from(NOTICES_TABLE)
+    .select('content, updated_at')
+    .eq('company', COMPANY_CODE)
+    .maybeSingle();
+  if (error) throw error;
+  return { content: data?.content ?? '', updatedAt: data?.updated_at ?? null };
+}
+
+export async function saveNotice(content: string): Promise<AppNotice> {
+  const updatedAt = new Date().toISOString();
+  const { error } = await supabase
+    .from(NOTICES_TABLE)
+    .upsert({ company: COMPANY_CODE, content, updated_at: updatedAt }, { onConflict: 'company' });
+  if (error) throw error;
+  return { content, updatedAt };
+}
