@@ -32,8 +32,23 @@ const DEEP_TANK_MEMO: Record<string, string> = {
   '후반부이': '30분 늦은입장',
 };
 
-// 벙주 메모 자동 문구: "부 시간대, 부이 입장 안내" (예: "8:00~11:00, 30분 빠른입장")
-function buildAutoMemo(loc: string, sess: string, deepTank: string | null, allDay: boolean): string {
+// 장소별 입장료 (평일 / 주말). 여기 없는 장소는 입장료를 넣지 않는다.
+const ENTRY_FEES: Record<string, { weekday: string; weekend: string }> = {
+  '딥스': { weekday: '48,000원', weekend: '66,000원' },
+  '파라': { weekday: '47,000원', weekend: '67,000원' },
+};
+
+// YYYY-MM-DD 날짜가 토·일요일인지 (공휴일은 따로 판단하지 않는다)
+function isWeekendDate(dateStr: string): boolean {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!y || !m || !d) return false;
+  const day = new Date(y, m - 1, d).getDay();
+  return day === 0 || day === 6;
+}
+
+// 벙주 메모 자동 문구: "부 시간대, 부이 입장 안내, 입장료"
+// (예: "8:00~11:00, 30분 빠른입장, 입장료 48,000원")
+function buildAutoMemo(loc: string, sess: string, deepTank: string | null, allDay: boolean, weekend: boolean): string {
   const parts: string[] = [];
   if (!allDay) {
     const range = LOCATION_SESSION_TIMES[loc]?.[sess];
@@ -42,15 +57,21 @@ function buildAutoMemo(loc: string, sess: string, deepTank: string | null, allDa
   if ((loc === '딥스' || loc === '파라') && deepTank && DEEP_TANK_MEMO[deepTank]) {
     parts.push(DEEP_TANK_MEMO[deepTank]);
   }
+  const fee = ENTRY_FEES[loc];
+  if (fee) parts.push(`입장료 ${weekend ? fee.weekend : fee.weekday}`);
   return parts.join(', ');
 }
 
 // 앱이 자동으로 넣을 수 있는 메모 문구 전체. 메모가 이 중 하나면 직접 쓴 게 아니라고 보고 갈아끼운다.
 const AUTO_MEMOS = new Set<string>(Object.values(DEEP_TANK_MEMO));
-for (const [loc, times] of Object.entries(LOCATION_SESSION_TIMES)) {
-  for (const sess of Object.keys(times)) {
+for (const loc of new Set([...Object.keys(LOCATION_SESSION_TIMES), ...Object.keys(ENTRY_FEES)])) {
+  for (const sess of Object.keys(LOCATION_SESSION_TIMES[loc] ?? { '1부': '' })) {
     for (const deepTank of [null, ...Object.keys(DEEP_TANK_MEMO)]) {
-      AUTO_MEMOS.add(buildAutoMemo(loc, sess, deepTank, false));
+      for (const allDay of [false, true]) {
+        for (const weekend of [false, true]) {
+          AUTO_MEMOS.add(buildAutoMemo(loc, sess, deepTank, allDay, weekend));
+        }
+      }
     }
   }
 }
@@ -145,7 +166,7 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
       }
     } else {
       setDate(selectedDate); setEndDate(selectedDate); setLocation('딥스');
-      setIsAllDay(false); setSession('1부'); setHour('12시'); setDeepTankUsage(null); setDescription(buildAutoMemo('딥스', '1부', null, false));
+      setIsAllDay(false); setSession('1부'); setHour('12시'); setDeepTankUsage(null); setDescription(buildAutoMemo('딥스', '1부', null, false, isWeekendDate(selectedDate)));
       setPassword('');
       setAuthor(savedName);
       setIsTitleUserModified(false);
@@ -159,9 +180,9 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
 
   // 부·부이·장소·하루종일 선택이 바뀌면 벙주 메모를 자동 문구로 다시 채운다.
   // 메모가 비어 있거나 이전 자동 문구 그대로일 때만 바꾸고, 직접 쓴 메모는 건드리지 않는다.
-  const applyAutoMemo = (loc: string, sess: string, deepTank: string | null, allDay: boolean) => {
+  const applyAutoMemo = (loc: string, sess: string, deepTank: string | null, allDay: boolean, dateStr: string = date) => {
     if (description.trim() && !AUTO_MEMOS.has(description)) return;
-    setDescription(buildAutoMemo(loc, sess, deepTank, allDay));
+    setDescription(buildAutoMemo(loc, sess, deepTank, allDay, isWeekendDate(dateStr)));
   };
 
   const handleDeepTankClick = (option: string) => {
@@ -311,6 +332,7 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
                 value={date}
                 onChange={(e) => {
                   setDate(e.target.value);
+                  applyAutoMemo(location, session, deepTankUsage, isAllDay, e.target.value);
                   if (location !== '자유일정' || !endDate || endDate < e.target.value) {
                     setEndDate(e.target.value);
                   }
