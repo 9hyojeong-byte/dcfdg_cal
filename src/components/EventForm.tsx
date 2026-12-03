@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Calendar, Clock, AlignLeft, Check, MapPin, User, Waves, Lock } from 'lucide-react';
 import { ScheduleEvent } from '../types';
-import { formatTime, normalizeToHourLabel } from '../lib/timeUtils';
+import { formatTime, normalizeToHourLabel, LOCATION_SESSION_TIMES } from '../lib/timeUtils';
 import { LOCATION_COLORS } from '../lib/locationColors';
 import { getAttendeesList, getAuthorName } from '../lib/authors';
 
@@ -12,10 +12,48 @@ interface EventFormProps {
   onCancel: () => void;
 }
 
-const LOCATIONS = ['딥스', '성남', '파라', '수원', '자유일정'] as const;
+const LOCATIONS = ['딥스', '성남', '파라', '수원', '북항', '자유일정'] as const;
 type LocationType = typeof LOCATIONS[number];
 const SESSIONS = ['1부', '2부', '3부', '4부', '5부'] as const;
+const BUKHANG_SESSIONS = Object.keys(LOCATION_SESSION_TIMES['북항']);
+
+// 정각 대신 "부"를 골라 시간을 정하는 장소
+function usesSessions(loc: string): boolean {
+  return loc === '딥스' || loc === '파라' || loc === '북항';
+}
+
+function getSessions(loc: string): readonly string[] {
+  return loc === '북항' ? BUKHANG_SESSIONS : SESSIONS;
+}
 const HOURS = Array.from({ length: 24 }, (_, i) => `${i}시`);
+
+const DEEP_TANK_MEMO: Record<string, string> = {
+  '전반부이': '30분 빠른입장',
+  '후반부이': '30분 늦은입장',
+};
+
+// 벙주 메모 자동 문구: "부 시간대, 부이 입장 안내" (예: "8:00~11:00, 30분 빠른입장")
+function buildAutoMemo(loc: string, sess: string, deepTank: string | null, allDay: boolean): string {
+  const parts: string[] = [];
+  if (!allDay) {
+    const range = LOCATION_SESSION_TIMES[loc]?.[sess];
+    if (range) parts.push(range);
+  }
+  if ((loc === '딥스' || loc === '파라') && deepTank && DEEP_TANK_MEMO[deepTank]) {
+    parts.push(DEEP_TANK_MEMO[deepTank]);
+  }
+  return parts.join(', ');
+}
+
+// 앱이 자동으로 넣을 수 있는 메모 문구 전체. 메모가 이 중 하나면 직접 쓴 게 아니라고 보고 갈아끼운다.
+const AUTO_MEMOS = new Set<string>(Object.values(DEEP_TANK_MEMO));
+for (const [loc, times] of Object.entries(LOCATION_SESSION_TIMES)) {
+  for (const sess of Object.keys(times)) {
+    for (const deepTank of [null, ...Object.keys(DEEP_TANK_MEMO)]) {
+      AUTO_MEMOS.add(buildAutoMemo(loc, sess, deepTank, false));
+    }
+  }
+}
 
 function buildAutoTitle(
   authorName: string,
@@ -32,7 +70,7 @@ function buildAutoTitle(
   }
   parts.push(loc);
 
-  const timeStr = allDay ? '하루종일' : (loc === '딥스' || loc === '파라' ? sess : hr);
+  const timeStr = allDay ? '하루종일' : (usesSessions(loc) ? sess : hr);
   parts.push(timeStr);
 
   if (!allDay && (loc === '딥스' || loc === '파라') && deepTank) {
@@ -85,6 +123,7 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
         if (fullText.includes('성남')) detLocation = '성남';
         else if (fullText.includes('파라')) detLocation = '파라';
         else if (fullText.includes('수원')) detLocation = '수원';
+        else if (fullText.includes('북항')) detLocation = '북항';
         else if (fullText.includes('자유일정')) detLocation = '자유일정';
       }
       setLocation(detLocation);
@@ -95,8 +134,8 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
       setIsAllDay(isDayAll);
       if (!isDayAll && editingEvent.startTime) {
         const raw = editingEvent.startTime;
-        if (detLocation === '딥스' || detLocation === '파라') {
-          setSession(SESSIONS.includes(raw as any) ? raw : '1부');
+        if (usesSessions(detLocation)) {
+          setSession(getSessions(detLocation).includes(raw) ? raw : '1부');
         } else {
           setHour(normalizeToHourLabel(raw));
         }
@@ -106,7 +145,7 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
       }
     } else {
       setDate(selectedDate); setEndDate(selectedDate); setLocation('딥스');
-      setIsAllDay(false); setSession('1부'); setHour('12시'); setDeepTankUsage(null); setDescription('');
+      setIsAllDay(false); setSession('1부'); setHour('12시'); setDeepTankUsage(null); setDescription(buildAutoMemo('딥스', '1부', null, false));
       setPassword('');
       setAuthor(savedName);
       setIsTitleUserModified(false);
@@ -118,22 +157,22 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
     }
   }, [editingEvent, selectedDate]);
 
+  // 부·부이·장소·하루종일 선택이 바뀌면 벙주 메모를 자동 문구로 다시 채운다.
+  // 메모가 비어 있거나 이전 자동 문구 그대로일 때만 바꾸고, 직접 쓴 메모는 건드리지 않는다.
+  const applyAutoMemo = (loc: string, sess: string, deepTank: string | null, allDay: boolean) => {
+    if (description.trim() && !AUTO_MEMOS.has(description)) return;
+    setDescription(buildAutoMemo(loc, sess, deepTank, allDay));
+  };
+
   const handleDeepTankClick = (option: string) => {
-    if (deepTankUsage === option) {
-      setDeepTankUsage(null);
-      if (description === '30분 빠른입장' || description === '30분 늦은입장') {
-        setDescription('');
-      }
-    } else {
-      setDeepTankUsage(option);
-      if (!description.trim() || description === '30분 빠른입장' || description === '30분 늦은입장') {
-        if (option === '전반부이') {
-          setDescription('30분 빠른입장');
-        } else if (option === '후반부이') {
-          setDescription('30분 늦은입장');
-        }
-      }
-    }
+    const next = deepTankUsage === option ? null : option;
+    setDeepTankUsage(next);
+    applyAutoMemo(location, session, next, isAllDay);
+  };
+
+  const handleSessionClick = (sess: string) => {
+    setSession(sess);
+    applyAutoMemo(location, sess, deepTankUsage, isAllDay);
   };
 
   // 작성자/장소/시간/딥탱크 이용시간 변경 시 제목 자동 연결 ("작성자명/장소/시간/전반/빠입")
@@ -173,7 +212,7 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
 
     let finalStartTime: string | null = null;
     if (!isAllDay) {
-      if (location === '딥스' || location === '파라') {
+      if (usesSessions(location)) {
         finalStartTime = session;
       } else {
         const hNum = parseInt(hour.replace('시', ''), 10);
@@ -312,14 +351,18 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
                     const isLeavingFreeSchedule = loc !== '자유일정' && location === '자유일정';
 
                     setLocation(loc);
-                    if (loc === '딥스' || loc === '파라') {
+                    if (usesSessions(loc)) {
                       setSession('1부');
-                    } else {
+                    }
+                    if (loc !== '딥스' && loc !== '파라') {
                       setHour('12시');
-                      setDeepTankUsage(null); // 성남, 수원, 자유일정 선택 시 딥탱크 사용시간 초기화
-                      if (description === '30분 빠른입장' || description === '30분 늦은입장') {
-                        setDescription('');
-                      }
+                      setDeepTankUsage(null); // 딥탱크가 없는 장소를 고르면 딥탱크 사용시간 초기화
+                    }
+                    // 자동으로 넣은 메모는 장소가 바뀌면 새 장소·1부 기준으로 다시 채운다.
+                    if (loc !== location) {
+                      const nextAllDay = isEnteringFreeSchedule ? true : isLeavingFreeSchedule ? false : isAllDay;
+                      const nextDeepTank = loc === '딥스' || loc === '파라' ? deepTankUsage : null;
+                      applyAutoMemo(loc, usesSessions(loc) ? '1부' : session, nextDeepTank, nextAllDay);
                     }
                     if (loc !== '자유일정') {
                       setEndDate(date);
@@ -348,17 +391,17 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
           {!isAllDay && (
             <div className="space-y-3">
               <div className="space-y-1.5">
-                {location === '딥스' || location === '파라' ? (
+                {usesSessions(location) ? (
                   <>
                     <label className="text-[10px] font-extrabold text-[#64748B] uppercase tracking-widest">
                       시간 (부 선택) *
                     </label>
                     <div className="flex gap-1.5">
-                      {SESSIONS.map((sess) => (
+                      {getSessions(location).map((sess) => (
                         <button
                           key={sess}
                           type="button"
-                          onClick={() => setSession(sess)}
+                          onClick={() => handleSessionClick(sess)}
                           className={`flex-1 py-2.5 text-xs font-extrabold rounded-full border-2 transition cursor-pointer
                             ${session === sess
                               ? 'bg-[#FBBF24] text-[#1E293B] border-[#1E293B] shadow-pop-sm'
@@ -435,7 +478,11 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
               </span>
               <button
                 type="button"
-                onClick={() => setIsAllDay(!isAllDay)}
+                onClick={() => {
+                  const nextAllDay = !isAllDay;
+                  setIsAllDay(nextAllDay);
+                  applyAutoMemo(location, session, deepTankUsage, nextAllDay);
+                }}
                 className={`w-12 h-6 rounded-full border-2 border-[#1E293B] relative flex items-center transition-colors cursor-pointer
                   ${isAllDay ? 'bg-[#8B5CF6]' : 'bg-[#E2E8F0]'}`}
               >

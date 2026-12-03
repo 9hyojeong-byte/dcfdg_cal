@@ -7,7 +7,7 @@ export interface ScheduleEvent {
   endTime: string | null; // HH:MM
   description: string | null;
   createdAt: string;
-  location?: string | null; // Location (딥스, 성남, 파라, 수원, 자유일정)
+  location?: string | null; // Location (딥스, 성남, 파라, 수원, 북항, 자유일정)
   company?: string; // DB company 값. 희선캘린더에서 넘어온 일정은 'deephee' (저장 시 그대로 유지)
   attendees?: string | null; // Comma-separated or similar string of attendee names
   deepTankUsage?: string | null; // 딥탱크 이용시간: "전반부이", "후반부이" 등

@@ -27,6 +27,13 @@ export const LOCATION_COLORS = {
     hoverBorder: 'hover:border-[#F97316]',
     hoverText: 'hover:text-[#F97316]',
   },
+  '북항': {
+    bg: 'bg-[#0891B2]',
+    text: 'text-[#0891B2]',
+    border: 'border-[#0891B2]',
+    hoverBorder: 'hover:border-[#0891B2]',
+    hoverText: 'hover:text-[#0891B2]',
+  },
   '자유일정': {
     bg: 'bg-[#8B5CF6]',
     text: 'text-[#8B5CF6]',

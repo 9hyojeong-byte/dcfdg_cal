@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Calendar, Clock, MapPin, AlignLeft, Users, UserPlus, Sparkles, Link, Waves, MessageSquare, Settings, Edit2, Trash2 } from 'lucide-react';
 import { ScheduleEvent } from '../types';
-import { formatTime } from '../lib/timeUtils';
+import { formatTime, LOCATION_SESSION_TIMES } from '../lib/timeUtils';
 import { getAttendeesList, getAuthorName, getDisplayAttendeesList } from '../lib/authors';
 import { linkifyText } from '../lib/linkify';
 
@@ -141,6 +141,7 @@ export default function EventDetailModal({ event, onClose, onEdit, onDelete, onA
     '파라':   'bg-[#F472B6] text-white',
     '성남':   'bg-[#FBBF24] text-[#1E293B]',
     '수원':   'bg-[#34D399] text-[#1E293B]',
+    '북항':   'bg-[#0891B2] text-white',
     '자유일정':'bg-[#38BDF8] text-[#1E293B]',
   };
   const locColor = locationColors[event.location || ''] || 'bg-[#E2E8F0] text-[#1E293B]';
@@ -201,7 +202,7 @@ export default function EventDetailModal({ event, onClose, onEdit, onDelete, onA
                 <Clock className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={2} />
                 <span>
                   {event.startTime
-                    ? `${formatTime(event.startTime)}${event.endTime ? ` ~ ${formatTime(event.endTime)}` : ''}`
+                    ? `${formatTime(event.startTime)}${event.endTime ? ` ~ ${formatTime(event.endTime)}` : ''}${event.location === '북항' && LOCATION_SESSION_TIMES['북항'][event.startTime] ? ` (${LOCATION_SESSION_TIMES['북항'][event.startTime]})` : ''}`
                     : '하루종일'}
                 </span>
               </div>
