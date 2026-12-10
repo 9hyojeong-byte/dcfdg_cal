@@ -229,7 +229,7 @@ export default function CalendarView({
                 {dayNum}
               </span>
 
-              {isCurrentMonth && requestDates?.has(dateStr) && !isPastDate(dateStr) && (
+              {requestDates?.has(dateStr) && !isPastDate(dateStr) && (
                 <span
                   className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#EF4444] ring-[1.5px] ring-white"
                   title="발사대구함"
