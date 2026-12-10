@@ -21,6 +21,15 @@
     <script type="module" src="/src/main.tsx"></script>
     <script>
       if ('serviceWorker' in navigator) {
+        // 이미 서비스워커가 있던 상태에서 새 서비스워커로 바뀌면 한 번만 새로고침해서
+        // 사용자가 강력 새로고침을 누르지 않아도 바로 최신 버전을 보게 한다.
+        const hadController = !!navigator.serviceWorker.controller;
+        let reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (!hadController || reloaded) return;
+          reloaded = true;
+          window.location.reload();
+        });
         window.addEventListener('load', () => {
           navigator.serviceWorker.register('/sw.js');
         });
