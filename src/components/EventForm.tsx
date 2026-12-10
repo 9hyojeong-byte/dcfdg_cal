@@ -10,6 +10,8 @@ interface EventFormProps {
   editingEvent: ScheduleEvent | null;
   onSave: (event: Omit<ScheduleEvent, 'createdAt'>, password?: string) => void;
   onCancel: () => void;
+  // 발사대구함에서 "제가 열게요"로 열었을 때 미리 채울 값 (요청한 날짜·장소·첫 번째 부/시간)
+  prefill?: { date: string; location: string | null; slot: string | null } | null;
 }
 
 const LOCATIONS = ['딥스', '성남', '파라', '수원', '북항', '자유일정'] as const;
@@ -107,7 +109,7 @@ function buildAutoTitle(
   return parts.join('/');
 }
 
-export default function EventForm({ selectedDate, editingEvent, onSave, onCancel }: EventFormProps) {
+export default function EventForm({ selectedDate, editingEvent, onSave, onCancel, prefill }: EventFormProps) {
   const [author, setAuthor] = useState('');
   const [title, setTitle] = useState('');
   const [isTitleUserModified, setIsTitleUserModified] = useState(false);
@@ -165,18 +167,27 @@ export default function EventForm({ selectedDate, editingEvent, onSave, onCancel
         setHour('12시');
       }
     } else {
-      setDate(selectedDate); setEndDate(selectedDate); setLocation('딥스');
-      setIsAllDay(false); setSession('1부'); setHour('12시'); setDeepTankUsage(null); setDescription(buildAutoMemo('딥스', '1부', null, false, isWeekendDate(selectedDate)));
+      // 발사대구함에서 열었으면 요청한 날짜·장소·첫 번째 부(또는 시간)로 시작한다.
+      const initDate = prefill?.date || selectedDate;
+      const initLocation: LocationType =
+        prefill?.location && LOCATIONS.includes(prefill.location as any) ? (prefill.location as LocationType) : '딥스';
+      const slot = prefill?.slot ?? null;
+      const initSession = slot && usesSessions(initLocation) && getSessions(initLocation).includes(slot) ? slot : '1부';
+      const initHour = slot && !usesSessions(initLocation) && slot.includes(':') ? normalizeToHourLabel(slot) : '12시';
+
+      setDate(initDate); setEndDate(initDate); setLocation(initLocation);
+      setIsAllDay(false); setSession(initSession); setHour(initHour); setDeepTankUsage(null);
+      setDescription(buildAutoMemo(initLocation, initSession, null, false, isWeekendDate(initDate)));
       setPassword('');
       setAuthor(savedName);
       setIsTitleUserModified(false);
 
       // 새 일정 초기 자동 제목 설정
       const initialAuthor = savedName.trim() || '';
-      const initialTitle = buildAutoTitle(initialAuthor, '딥스', '1부', '12시', null, false);
+      const initialTitle = buildAutoTitle(initialAuthor, initLocation, initSession, initHour, null, false);
       setTitle(initialTitle);
     }
-  }, [editingEvent, selectedDate]);
+  }, [editingEvent, selectedDate, prefill]);
 
   // 부·부이·장소·하루종일 선택이 바뀌면 벙주 메모를 자동 문구로 다시 채운다.
   // 메모가 비어 있거나 이전 자동 문구 그대로일 때만 바꾸고, 직접 쓴 메모는 건드리지 않는다.

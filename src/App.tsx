@@ -1,12 +1,15 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { Plus, CheckCircle2, ShieldAlert, X, Zap, Download, Search, RefreshCw, Megaphone, ChevronRight } from 'lucide-react';
-import { ScheduleEvent } from './types';
+import { ScheduleEvent, LaunchRequest } from './types';
 import CalendarView from './components/CalendarView';
 import EventListView from './components/EventListView';
 import EventForm from './components/EventForm';
 import EventDetailModal from './components/EventDetailModal';
 import PasswordPromptModal from './components/PasswordPromptModal';
 import NoticeModal from './components/NoticeModal';
+import CreateChooserSheet from './components/CreateChooserSheet';
+import LaunchRequestForm from './components/LaunchRequestForm';
+import LaunchRequestDetailModal from './components/LaunchRequestDetailModal';
 import {
   fetchSchedules,
   saveSingleEvent,
@@ -17,6 +20,14 @@ import {
   getAttendeePasswordHash,
   updateSharedMemo,
   restoreBuggyDeletedSchedules,
+  fetchLaunchRequests,
+  createLaunchRequest,
+  getLaunchRequestPasswordHash,
+  closeLaunchRequest,
+  addSupporter,
+  removeSupporter,
+  getSupporterPasswordHash,
+  getLaunchRequestPeople,
 } from './lib/supabaseApi';
 import { getAuthorName } from './lib/authors';
 import { hashPassword } from './lib/passwordHash';
@@ -54,6 +65,14 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [isFormOpen, setIsFormOpen] = useState(false);
+
+  // ── 발사대구함 ──
+  const [launchRequests, setLaunchRequests] = useState<LaunchRequest[]>([]);
+  const [isChooserOpen, setIsChooserOpen] = useState(false);
+  const [isRequestFormOpen, setIsRequestFormOpen] = useState(false);
+  const [selectedRequest, setSelectedRequest] = useState<LaunchRequest | null>(null);
+  // "제가 열게요"로 벙 일정 폼을 연 경우, 어떤 발사대구함에서 왔는지 기억한다.
+  const [fulfillingRequest, setFulfillingRequest] = useState<LaunchRequest | null>(null);
   const [editingEvent, setEditingEvent] = useState<ScheduleEvent | null>(null);
   const [selectedEventForDetail, setSelectedEventForDetail] = useState<ScheduleEvent | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -165,6 +184,10 @@ export default function App() {
     try {
       const loadedEvents = await fetchSchedules();
       setEvents(loadedEvents);
+      // 발사대구함을 못 불러와도 벙 일정은 그대로 보여준다.
+      fetchLaunchRequests()
+        .then(setLaunchRequests)
+        .catch((err) => console.error('Failed to load launch requests:', err));
       setSyncStatus('success');
 
       // Process deep link if not checked yet
@@ -216,9 +239,11 @@ export default function App() {
     try {
       await saveSingleEvent(changedEvent, opts);
       setSyncStatus('success');
+      return true;
     } catch (err) {
       console.error('Failed to save event:', err);
       setSyncStatus('error');
+      return false;
     }
   };
 
@@ -291,7 +316,15 @@ export default function App() {
 
     const trimmedPassword = password?.trim();
     const passwordHash = isNew && trimmedPassword ? await hashPassword(trimmedPassword) : undefined;
-    await syncSchedulesWithGoogle(savedEvent, { isNew, passwordHash });
+    const saved = await syncSchedulesWithGoogle(savedEvent, { isNew, passwordHash });
+
+    // 발사대구함에서 "제가 열게요"로 만든 벙이면, 요청자와 저도요 누른 사람들을
+    // 참석자로 넣고 발사대구함은 내린다.
+    const sourceRequest = fulfillingRequest;
+    setFulfillingRequest(null);
+    if (isNew && saved && sourceRequest) {
+      await fulfillLaunchRequest(sourceRequest, savedEvent);
+    }
 
     // 기존 일정을 수정한 경우, 작성자명이 바뀌었으면 그 참석자 행 하나만
     // 동기화한다 (다른 참석자는 손대지 않음).
@@ -313,6 +346,134 @@ export default function App() {
         }
       }
     }
+  };
+
+  const fulfillLaunchRequest = async (request: LaunchRequest, savedEvent: ScheduleEvent) => {
+    setSyncStatus('syncing');
+    try {
+      const people = await getLaunchRequestPeople(request.id);
+      const authorName = getAuthorName(savedEvent.attendees);
+      const toAdd = people.filter(p => p.nickname !== authorName);
+      // 등록 순서가 곧 참석자 순서라서 한 명씩 차례로 넣는다.
+      for (const p of toAdd) {
+        await addAttendee(savedEvent.id, p.nickname, p.passwordHash);
+      }
+      const names = [authorName, ...toAdd.map(p => p.nickname)].filter(Boolean) as string[];
+      setEvents(prev => prev.map(e => String(e.id) === String(savedEvent.id) ? { ...e, attendees: names.join(', ') } : e));
+
+      await closeLaunchRequest(request.id, savedEvent.id);
+      setLaunchRequests(prev => prev.filter(r => r.id !== request.id));
+      setSyncStatus('success');
+      setToastMessage(`🚀 발사! ${toAdd.length}명을 참석자로 넣었어요.`);
+    } catch (err) {
+      console.error('Failed to fulfill launch request:', err);
+      setSyncStatus('error');
+      setToastMessage('벙은 만들었지만 발사대구함 참석자를 옮기지 못했어요.');
+    }
+  };
+
+  // ── 발사대구함 등록·저도요·삭제 ──
+  const verifyHashWithPrompt = async (
+    loadHash: () => Promise<string | null>,
+    message: string
+  ): Promise<boolean> => {
+    let storedHash: string | null;
+    try {
+      storedHash = await loadHash();
+    } catch (err) {
+      console.error('Failed to check password:', err);
+      alert('비밀번호 확인 중 오류가 발생했습니다.');
+      return false;
+    }
+    if (!storedHash) return true;
+    const input = await requestPasswordInput(message);
+    if (input === null) return false;
+    if ((await hashPassword(input.trim())) !== storedHash) {
+      alert('비밀번호가 일치하지 않습니다.');
+      return false;
+    }
+    return true;
+  };
+
+  const updateRequest = (id: string, change: (r: LaunchRequest) => LaunchRequest) => {
+    setLaunchRequests(prev => prev.map(r => r.id === id ? change(r) : r));
+    setSelectedRequest(prev => prev && prev.id === id ? change(prev) : prev);
+  };
+
+  const handleCreateRequest = async (request: Omit<LaunchRequest, 'supporters' | 'createdAt'>, password?: string) => {
+    setIsRequestFormOpen(false);
+    const newRequest: LaunchRequest = { ...request, supporters: [], createdAt: new Date().toISOString() };
+    setLaunchRequests(prev => [...prev, newRequest].sort((a, b) => a.date.localeCompare(b.date)));
+    setSyncStatus('syncing');
+    try {
+      const passwordHash = password ? await hashPassword(password) : null;
+      await createLaunchRequest(request, passwordHash);
+      setSyncStatus('success');
+      setToastMessage('발사대구함을 올렸어요!');
+    } catch (err) {
+      console.error('Failed to create launch request:', err);
+      setLaunchRequests(prev => prev.filter(r => r.id !== request.id));
+      setSyncStatus('error');
+      setToastMessage('발사대구함을 올리지 못했어요.');
+    }
+  };
+
+  const handleSupportRequest = async (requestId: string, nickname: string, password?: string) => {
+    updateRequest(requestId, r => ({ ...r, supporters: [...r.supporters, nickname] }));
+    setSyncStatus('syncing');
+    try {
+      const passwordHash = password ? await hashPassword(password) : null;
+      await addSupporter(requestId, nickname, passwordHash);
+      setSyncStatus('success');
+    } catch (err) {
+      console.error('Failed to add supporter:', err);
+      updateRequest(requestId, r => ({ ...r, supporters: r.supporters.filter(n => n !== nickname) }));
+      setSyncStatus('error');
+      setToastMessage('저도요를 등록하지 못했어요.');
+    }
+  };
+
+  const handleCancelSupport = async (requestId: string, nickname: string) => {
+    const passed = await verifyHashWithPrompt(
+      () => getSupporterPasswordHash(requestId, nickname),
+      `"${nickname}" 님이 설정한 비밀번호를 입력해주세요.`
+    );
+    if (!passed) return;
+    updateRequest(requestId, r => ({ ...r, supporters: r.supporters.filter(n => n !== nickname) }));
+    setSyncStatus('syncing');
+    try {
+      await removeSupporter(requestId, nickname);
+      setSyncStatus('success');
+    } catch (err) {
+      console.error('Failed to remove supporter:', err);
+      setSyncStatus('error');
+    }
+  };
+
+  const handleDeleteRequest = async (request: LaunchRequest) => {
+    const passed = await verifyHashWithPrompt(
+      () => getLaunchRequestPasswordHash(request.id),
+      '이 발사대구함의 비밀번호를 입력해주세요.'
+    );
+    if (!passed) return;
+    if (!window.confirm('이 발사대구함을 삭제할까요?')) return;
+    setSelectedRequest(null);
+    setLaunchRequests(prev => prev.filter(r => r.id !== request.id));
+    setSyncStatus('syncing');
+    try {
+      await closeLaunchRequest(request.id);
+      setSyncStatus('success');
+    } catch (err) {
+      console.error('Failed to delete launch request:', err);
+      setSyncStatus('error');
+    }
+  };
+
+  const handleOpenEventFromRequest = (request: LaunchRequest) => {
+    setSelectedRequest(null);
+    setFulfillingRequest(request);
+    setEditingEvent(null);
+    setIsFormOpen(true);
   };
 
   const handleDeleteEvent = async (id: string) => {
@@ -502,6 +663,25 @@ export default function App() {
     return true;
   });
 
+  // 발사대구함도 장소 필터·참석자 검색을 똑같이 따른다.
+  const filteredRequests = launchRequests.filter(r => {
+    if (selectedLocation && r.location !== selectedLocation) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      if (![r.requester, ...r.supporters].some(n => n.toLowerCase().includes(q))) return false;
+    }
+    return true;
+  });
+  const requestDates = new Set(filteredRequests.map(r => r.date));
+
+  // 폼의 초기화 effect가 이 값에 걸려 있어서, 매 렌더마다 새 객체를 만들면 입력이 초기화된다.
+  const eventFormPrefill = useMemo(
+    () => fulfillingRequest
+      ? { date: fulfillingRequest.date, location: fulfillingRequest.location, slot: fulfillingRequest.timeSlots[0] ?? null }
+      : null,
+    [fulfillingRequest]
+  );
+
   return (
     <div className="min-h-screen bg-[#FFFDF5] dot-grid flex justify-center py-0 sm:py-10 relative overflow-hidden">
 
@@ -658,6 +838,7 @@ export default function App() {
             }}
             selectedLocation={selectedLocation}
             onSelectLocation={setSelectedLocation}
+            requestDates={requestDates}
           />
 
           <EventListView
@@ -666,7 +847,9 @@ export default function App() {
             events={filteredEvents}
             onEditEvent={handleEditEventClick}
             onDeleteEvent={handleDeleteEvent}
-            onAddEventClick={() => { setEditingEvent(null); setIsFormOpen(true); }}
+            onAddEventClick={() => setIsChooserOpen(true)}
+            requests={filteredRequests}
+            onRequestClick={setSelectedRequest}
             onEventClick={handleOpenEventDetail}
             onSelectDate={setSelectedDate}
             searchQuery={searchQuery}
@@ -676,7 +859,7 @@ export default function App() {
         {/* ── Floating Add Button (Candy Style) ── */}
         <div className="absolute bottom-6 right-5 z-40">
           <button
-            onClick={() => { setEditingEvent(null); setIsFormOpen(true); }}
+            onClick={() => setIsChooserOpen(true)}
             className="w-14 h-14 bg-[#8B5CF6] text-white rounded-full border-2 border-[#1E293B] shadow-pop flex items-center justify-center btn-candy cursor-pointer"
             title="일정 추가"
           >
@@ -690,7 +873,38 @@ export default function App() {
             selectedDate={selectedDate || new Date().toISOString().slice(0, 10)}
             editingEvent={editingEvent}
             onSave={handleSaveEvent}
-            onCancel={() => { setIsFormOpen(false); setEditingEvent(null); }}
+            onCancel={() => { setIsFormOpen(false); setEditingEvent(null); setFulfillingRequest(null); }}
+            prefill={eventFormPrefill}
+          />
+        )}
+
+        {/* ── + 버튼: 벙 열기 / 발사대구함 선택 ── */}
+        {isChooserOpen && (
+          <CreateChooserSheet
+            onClose={() => setIsChooserOpen(false)}
+            onPickEvent={() => { setIsChooserOpen(false); setFulfillingRequest(null); setEditingEvent(null); setIsFormOpen(true); }}
+            onPickRequest={() => { setIsChooserOpen(false); setIsRequestFormOpen(true); }}
+          />
+        )}
+
+        {/* ── 발사대구함 등록 ── */}
+        {isRequestFormOpen && (
+          <LaunchRequestForm
+            selectedDate={selectedDate || new Date().toISOString().slice(0, 10)}
+            onSave={handleCreateRequest}
+            onCancel={() => setIsRequestFormOpen(false)}
+          />
+        )}
+
+        {/* ── 발사대구함 상세 ── */}
+        {selectedRequest && (
+          <LaunchRequestDetailModal
+            request={selectedRequest}
+            onClose={() => setSelectedRequest(null)}
+            onSupport={(nickname, password) => handleSupportRequest(selectedRequest.id, nickname, password)}
+            onCancelSupport={(nickname) => handleCancelSupport(selectedRequest.id, nickname)}
+            onDelete={() => handleDeleteRequest(selectedRequest)}
+            onOpenEvent={() => handleOpenEventFromRequest(selectedRequest)}
           />
         )}
 

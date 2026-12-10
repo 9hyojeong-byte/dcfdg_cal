@@ -21,6 +21,8 @@ interface CalendarViewProps {
   onTodayClick?: () => void;
   selectedLocation: string | null;
   onSelectLocation: (location: string | null) => void;
+  // 발사대구함이 올라온 날짜들. 날짜 오른쪽 위에 빨간 점으로 표시한다.
+  requestDates?: Set<string>;
 }
 
 function formatLocalDate(date: Date): string {
@@ -39,6 +41,7 @@ export default function CalendarView({
   onTodayClick,
   selectedLocation,
   onSelectLocation,
+  requestDates,
 }: CalendarViewProps) {
   const legendRef = React.useRef<HTMLDivElement>(null);
   const weekSettingRef = React.useRef<HTMLDivElement>(null);
@@ -225,6 +228,13 @@ export default function CalendarView({
                   : numColor}`}>
                 {dayNum}
               </span>
+
+              {isCurrentMonth && requestDates?.has(dateStr) && !isPastDate(dateStr) && (
+                <span
+                  className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#EF4444] ring-[1.5px] ring-white"
+                  title="발사대구함"
+                />
+              )}
 
               {hasEvents && (
                 <div className="absolute bottom-0.5 flex gap-0.5 justify-center">

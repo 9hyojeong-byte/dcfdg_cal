@@ -1,4 +1,4 @@
-import { ScheduleEvent } from '../types';
+import { ScheduleEvent, LaunchRequest } from '../types';
 import { supabase } from './supabaseClient';
 import { getAuthorName } from './authors';
 
@@ -337,4 +337,157 @@ export async function saveNotice(content: string): Promise<AppNotice> {
     .upsert({ company: COMPANY_CODE, content, updated_at: updatedAt }, { onConflict: 'company' });
   if (error) throw error;
   return { content, updatedAt };
+}
+
+// ── 발사대구함 (벙 열어주세요 요청) ──
+// launch_requests: 요청 한 건, launch_request_supporters: 요청에 "저도요"를 누른 사람.
+// 요청은 지우지 않고 deleted_at을 채워 숨긴다 (성사되면 fulfilled_schedule_id도 남긴다).
+const REQUESTS_TABLE = 'launch_requests';
+const SUPPORTERS_TABLE = 'launch_request_supporters';
+
+interface LaunchRequestRow {
+  id: string;
+  request_date: string;
+  location: string | null;
+  time_slots: string[] | null;
+  message: string | null;
+  requester: string;
+  created_at: string;
+  launch_request_supporters?: { nickname: string }[] | null;
+}
+
+function rowToLaunchRequest(row: LaunchRequestRow): LaunchRequest {
+  return {
+    id: row.id,
+    date: row.request_date,
+    location: row.location,
+    timeSlots: row.time_slots ?? [],
+    message: row.message,
+    requester: row.requester,
+    supporters: (row.launch_request_supporters ?? []).map((s) => s.nickname),
+    createdAt: row.created_at,
+  };
+}
+
+export async function fetchLaunchRequests(): Promise<LaunchRequest[]> {
+  const { data, error } = await supabase
+    .from(REQUESTS_TABLE)
+    .select(`id, request_date, location, time_slots, message, requester, created_at, ${SUPPORTERS_TABLE}(nickname)`)
+    .eq('company', COMPANY_CODE)
+    .is('deleted_at', null)
+    .order('request_date', { ascending: true })
+    .order('created_at', { referencedTable: SUPPORTERS_TABLE, ascending: true });
+  if (error) {
+    throw new Error(`발사대구함을 불러오지 못했습니다: ${error.message}`);
+  }
+  return ((data as unknown as LaunchRequestRow[] | null) ?? []).map(rowToLaunchRequest);
+}
+
+export async function createLaunchRequest(
+  request: Omit<LaunchRequest, 'supporters' | 'createdAt'>,
+  passwordHash?: string | null
+): Promise<void> {
+  const { error } = await supabase.from(REQUESTS_TABLE).insert({
+    id: request.id,
+    company: COMPANY_CODE,
+    request_date: request.date,
+    location: request.location,
+    time_slots: request.timeSlots,
+    message: request.message,
+    requester: request.requester,
+    password_hash: passwordHash ?? null,
+  });
+  if (error) {
+    throw new Error(`발사대구함 등록에 실패했습니다: ${error.message}`);
+  }
+}
+
+export async function getLaunchRequestPasswordHash(requestId: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from(REQUESTS_TABLE)
+    .select('password_hash')
+    .eq('id', requestId)
+    .single();
+  if (error) {
+    throw new Error(`비밀번호 확인에 실패했습니다: ${error.message}`);
+  }
+  return (data as { password_hash: string | null } | null)?.password_hash ?? null;
+}
+
+/** 발사대구함을 목록에서 내린다. fulfilledScheduleId가 있으면 그 벙으로 성사된 것으로 기록한다. */
+export async function closeLaunchRequest(requestId: string, fulfilledScheduleId?: string): Promise<void> {
+  const { error } = await supabase
+    .from(REQUESTS_TABLE)
+    .update({ deleted_at: new Date().toISOString(), fulfilled_schedule_id: fulfilledScheduleId ?? null })
+    .eq('id', requestId);
+  if (error) {
+    throw new Error(`발사대구함 정리에 실패했습니다: ${error.message}`);
+  }
+}
+
+export async function addSupporter(requestId: string, nickname: string, passwordHash?: string | null): Promise<void> {
+  const { error } = await supabase
+    .from(SUPPORTERS_TABLE)
+    .insert({ request_id: requestId, nickname, password_hash: passwordHash ?? null });
+  if (error) {
+    throw new Error(`저도요 등록에 실패했습니다: ${error.message}`);
+  }
+}
+
+export async function removeSupporter(requestId: string, nickname: string): Promise<void> {
+  const { error } = await supabase
+    .from(SUPPORTERS_TABLE)
+    .delete()
+    .eq('request_id', requestId)
+    .eq('nickname', nickname);
+  if (error) {
+    throw new Error(`저도요 취소에 실패했습니다: ${error.message}`);
+  }
+}
+
+export async function getSupporterPasswordHash(requestId: string, nickname: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from(SUPPORTERS_TABLE)
+    .select('password_hash')
+    .eq('request_id', requestId)
+    .eq('nickname', nickname)
+    .maybeSingle();
+  if (error) {
+    throw new Error(`비밀번호 확인에 실패했습니다: ${error.message}`);
+  }
+  return (data as { password_hash: string | null } | null)?.password_hash ?? null;
+}
+
+/**
+ * 벙이 열릴 때 참석자로 옮길 사람들: 요청자 먼저, 그다음 저도요 누른 순서대로.
+ * 각자 걸어둔 비밀번호도 같이 가져와서 참석자 비밀번호로 그대로 옮긴다
+ * (그래야 본인이 나중에 참석 취소할 수 있다).
+ */
+export async function getLaunchRequestPeople(
+  requestId: string
+): Promise<{ nickname: string; passwordHash: string | null }[]> {
+  const { data: req, error: reqError } = await supabase
+    .from(REQUESTS_TABLE)
+    .select('requester, password_hash')
+    .eq('id', requestId)
+    .single();
+  if (reqError) {
+    throw new Error(`발사대구함 정보를 가져오지 못했습니다: ${reqError.message}`);
+  }
+  const { data: sups, error: supError } = await supabase
+    .from(SUPPORTERS_TABLE)
+    .select('nickname, password_hash')
+    .eq('request_id', requestId)
+    .order('created_at', { ascending: true });
+  if (supError) {
+    throw new Error(`저도요 명단을 가져오지 못했습니다: ${supError.message}`);
+  }
+  const requestRow = req as { requester: string; password_hash: string | null };
+  const people = [{ nickname: requestRow.requester, passwordHash: requestRow.password_hash }];
+  for (const s of (sups as { nickname: string; password_hash: string | null }[] | null) ?? []) {
+    if (!people.some((p) => p.nickname === s.nickname)) {
+      people.push({ nickname: s.nickname, passwordHash: s.password_hash });
+    }
+  }
+  return people;
 }

@@ -20,3 +20,15 @@ export interface GoogleSheetConfig {
   sheetName: string;
 }
 
+
+// 발사대구함: 벙을 열 수 없는 사람이 "이 날 벙 열어주세요" 하고 올리는 간이 요청
+export interface LaunchRequest {
+  id: string;
+  date: string; // YYYY-MM-DD
+  location: string | null; // null = 장소 상관없음
+  timeSlots: string[]; // "3부" 같은 부 이름 또는 "19:00" 같은 정각. 빈 배열 = 시간 상관없음
+  message: string | null; // 한마디
+  requester: string; // 요청자 닉네임
+  supporters: string[]; // "저도요"를 누른 사람들 (누른 순서대로)
+  createdAt: string;
+}

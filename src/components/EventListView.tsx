@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Edit2, Trash2, Plus, Settings, X, CalendarDays, Link } from 'lucide-react';
-import { ScheduleEvent } from '../types';
+import { ScheduleEvent, LaunchRequest } from '../types';
+import LaunchRequestCard from './LaunchRequestCard';
 import { formatTime, isPastDate } from '../lib/timeUtils';
 import { getAttendeesList, getAuthorName, getDisplayAttendeesList } from '../lib/authors';
 import { linkifyText } from '../lib/linkify';
@@ -15,6 +16,8 @@ interface EventListViewProps {
   onEventClick: (event: ScheduleEvent) => void;
   onSelectDate: (dateStr: string) => void;
   searchQuery?: string;
+  requests?: LaunchRequest[];
+  onRequestClick?: (request: LaunchRequest) => void;
 }
 
 const stickerColors = [
@@ -230,6 +233,8 @@ export default function EventListView({
   onEventClick,
   onSelectDate,
   searchQuery,
+  requests = [],
+  onRequestClick,
 }: EventListViewProps) {
   const [menuEvent, setMenuEvent] = useState<ScheduleEvent | null>(null);
 
@@ -303,6 +308,22 @@ export default function EventListView({
     }
   }
 
+  // 발사대구함: 날짜를 골랐으면 그 날 것만, 아니면 지나지 않은 것 전부.
+  // 검색 중이면 요청자·저도요 명단에서 찾는다.
+  const q = searchQuery?.trim().toLowerCase() || '';
+  const displayRequests = requests
+    .filter((r) => (selectedDate ? r.date === selectedDate : !isPastDate(r.date)))
+    .filter((r) => !q || [r.requester, ...r.supporters].some((n) => n.toLowerCase().includes(q)));
+
+  // 벙과 발사대구함을 날짜순으로 섞는다. 같은 날이면 발사대구함을 먼저 보여준다.
+  type ListItem = { kind: 'event'; ev: ScheduleEvent; colorIdx: number } | { kind: 'request'; req: LaunchRequest };
+  const listItems: ListItem[] = displayEvents.map((ev, idx) => ({ kind: 'event' as const, ev, colorIdx: idx }));
+  for (const req of displayRequests) {
+    const insertAt = listItems.findIndex((item) => item.kind === 'event' && item.ev.date >= req.date && !isPastDate(item.ev.endDate || item.ev.date));
+    if (insertAt === -1) listItems.push({ kind: 'request', req });
+    else listItems.splice(insertAt, 0, { kind: 'request', req });
+  }
+
   return (
     <div className="space-y-3">
       {/* ── 헤더 영역 ── */}
@@ -312,7 +333,7 @@ export default function EventListView({
             {isFiltered ? `${formatKoreanDate(selectedDate, true)} 일정` : '전체 일정'}
           </h3>
           <span className="px-2.5 py-0.5 bg-[#8B5CF6] text-white text-[11px] font-extrabold rounded-full border-2 border-[#1E293B] shadow-pop-sm">
-            {displayEvents.length}
+            {listItems.length}
           </span>
           {isFiltered && (
             <button
@@ -335,20 +356,24 @@ export default function EventListView({
       <BuoyWatchBanner />
 
       {/* ── 리스트 영역 ── */}
-      {displayEvents.length === 0 ? (
+      {listItems.length === 0 ? (
         <EmptyState isSearch={!!searchQuery} />
       ) : (
         <div className="space-y-3">
-          {displayEvents.map((ev, idx) => (
-            <EventCard
-              key={ev.id}
-              ev={ev}
-              colorIdx={idx}
-              onEventClick={onEventClick}
-              onOpenMenu={setMenuEvent}
-              showDate={!isFiltered}
-            />
-          ))}
+          {listItems.map((item) =>
+            item.kind === 'request' ? (
+              <LaunchRequestCard key={`req-${item.req.id}`} request={item.req} onClick={(r) => onRequestClick?.(r)} />
+            ) : (
+              <EventCard
+                key={item.ev.id}
+                ev={item.ev}
+                colorIdx={item.colorIdx}
+                onEventClick={onEventClick}
+                onOpenMenu={setMenuEvent}
+                showDate={!isFiltered}
+              />
+            )
+          )}
         </div>
       )}
 
